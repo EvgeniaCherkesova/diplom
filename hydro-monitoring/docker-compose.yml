@@ -1,0 +1,41 @@
+services:
+  db:
+    image: timescale/timescaledb-ha:pg16
+    env_file: .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    # У образа PGDATA=/home/postgres/pgdata/data. Том монтируется на родительский
+    # каталог: entrypoint сам создаёт data и выставляет владельца postgres.
+    volumes:
+      - pgdata:/home/postgres/pgdata
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
+  app:
+    build: ./app
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      # Порт внутри сети всегда 5432. POSTGRES_PORT из .env — порт на хосте.
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      STREAMLIT_SERVER_HEADLESS: "true"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    ports:
+      - "8501:8501"
+    command: streamlit run main.py --server.address=0.0.0.0
+
+volumes:
+  pgdata:
