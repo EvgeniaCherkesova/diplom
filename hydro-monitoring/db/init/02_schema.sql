@@ -33,6 +33,8 @@ CREATE TABLE stations (
     name      TEXT,
     geom      geometry(Point, 4326)           -- PostGIS, долгота/широта WGS84
 );
+ALTER TABLE stations ADD CONSTRAINT stations_geom_lon_lat_check
+    CHECK (geom IS NULL OR (ST_X(geom) BETWEEN -180 AND 180 AND ST_Y(geom) BETWEEN -90 AND 90));
 CREATE INDEX stations_geom_idx ON stations USING GIST (geom);
 
 -- ===== Справочники результатов =====

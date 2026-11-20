@@ -33,6 +33,7 @@ services:
       POSTGRES_PORT: "5432"
       STREAMLIT_SERVER_HEADLESS: "true"
       STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+      STREAMLIT_SERVER_MAXUPLOADSIZE: "10"
     ports:
       - "8501:8501"
     command: streamlit run main.py --server.address=0.0.0.0

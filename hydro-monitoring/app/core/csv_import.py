@@ -13,11 +13,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from core.registry import QA_FLAGS, TableSpec, column_type
 
 _DATE_FORMATS = ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y")
+MAX_CSV_BYTES = 10 * 1024 * 1024
+MAX_CSV_ROWS = 50_000
 
 
 def read_csv(file: Any) -> pd.DataFrame:
     """Прочитать CSV: кодировка UTF-8 (с BOM) или CP1251, разделитель запятая или точка с запятой."""
     raw = _read_bytes(file)
+    if len(raw) > MAX_CSV_BYTES:
+        raise ValueError(f"Файл превышает допустимый размер {MAX_CSV_BYTES // (1024 * 1024)} МиБ.")
     if not raw.strip():
         raise ValueError("Файл пуст.")
     text = _decode(raw)
@@ -32,6 +36,8 @@ def read_csv(file: Any) -> pd.DataFrame:
         keep_default_na=False,
         skipinitialspace=True,
     )
+    if len(frame) > MAX_CSV_ROWS:
+        raise ValueError(f"В файле больше {MAX_CSV_ROWS} строк. Разбейте его на несколько файлов.")
     frame.columns = [str(column).strip() for column in frame.columns]
     if len(frame.columns) != len(set(frame.columns)):
         raise ValueError("В заголовке CSV повторяются имена столбцов.")

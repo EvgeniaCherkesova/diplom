@@ -121,13 +121,12 @@ def apply_changes(
     try:
         with get_engine().begin() as conn:
             for pk in deleted:
-                # У hypertable measurements ключ составной, но в интерфейсе строка
-                # адресуется по id: последовательность делает его уникальным.
+                predicate, key_params = _row_key(spec, original[pk])
                 conn.execute(
                     text(
-                        f"DELETE FROM {_q(spec.name)} WHERE {_q(spec.pk)} = :row_pk"
+                        f"DELETE FROM {_q(spec.name)} WHERE {predicate}"
                     ),
-                    {"row_pk": pk},
+                    key_params,
                 )
             for row in updated:
                 _update_row(conn, spec, row)
@@ -383,12 +382,26 @@ def _update_row(conn: Connection, spec: TableSpec, row: Any) -> None:
         params["lat"] = lat
     if not assignments:
         return
-    params["row_pk"] = _python(spec.pk, _cell(row, spec.pk))
+    predicate, key_params = _row_key(spec, row)
+    params.update(key_params)
     sql = (
         f"UPDATE {_q(spec.name)} SET {', '.join(assignments)} "
-        f"WHERE {_q(spec.pk)} = :row_pk"
+        f"WHERE {predicate}"
     )
     conn.execute(text(sql), params)
+
+
+def _row_key(spec: TableSpec, row: Any) -> tuple[str, dict[str, Any]]:
+    """Build the full primary-key predicate, including the hypertable partition key."""
+    params = {"row_pk": _python(spec.pk, _cell(row, spec.pk))}
+    predicate = f"{_q(spec.pk)} = :row_pk"
+    if spec.name == "measurements":
+        measured_at = _python("measured_at", _cell(row, "measured_at"))
+        if measured_at is None:
+            raise ValueError("Для measurements требуется measured_at для идентификации строки.")
+        predicate += ' AND "measured_at" = :row_measured_at'
+        params["row_measured_at"] = measured_at
+    return predicate, params
 
 
 def _sync_sequence(conn: Connection, spec: TableSpec) -> None:
