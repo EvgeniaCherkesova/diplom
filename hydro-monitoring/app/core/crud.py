@@ -247,13 +247,20 @@ def _normalize_frame(spec: TableSpec, frame: pd.DataFrame) -> pd.DataFrame:
         if kind == "int":
             out[column] = pd.to_numeric(out[column], errors="coerce").astype("Int64")
         elif kind == "float":
-            out[column] = pd.to_numeric(out[column], errors="coerce")
+            out[column] = pd.to_numeric(out[column], errors="coerce").astype("float64")
         elif kind == "date":
-            out[column] = [_as_date(value) if not _is_empty(value) else None for value in out[column]]
+            out[column] = pd.to_datetime(
+                [_as_date(value) if not _is_empty(value) else pd.NaT for value in out[column]],
+                errors="coerce",
+            )
         elif kind == "timestamptz":
             out[column] = [_as_datetime(value) if not _is_empty(value) else None for value in out[column]]
         else:
-            out[column] = [None if _is_empty(value) else str(value) for value in out[column]]
+            out[column] = pd.Series(
+                [None if _is_empty(value) else str(value) for value in out[column]],
+                index=out.index,
+                dtype="object",
+            )
     return out.loc[:, spec.columns]
 
 
@@ -303,12 +310,22 @@ def _insert_row(conn: Connection, spec: TableSpec, row: Any) -> tuple[bool, int]
     values_sql: list[str] = []
     params: dict[str, Any] = {}
     explicit_id = False
+    measured_at_from_event = False
     for column in spec.columns:
         if mode == "point" and column in {"lon", "lat"}:
             continue
         if mode == "wkt" and column == "wkt":
             continue
         value = _python(column, _cell(row, column))
+        if spec.name == "measurements" and column == "measured_at" and value is None:
+            # Не полагаемся только на trigger: он мог отсутствовать в уже созданной БД.
+            # Берём дату события прямо в INSERT, поэтому CSV может не содержать measured_at.
+            columns.append(column)
+            values_sql.append(
+                "(SELECT event_date::timestamptz FROM sampling_events WHERE id = :event_id)"
+            )
+            measured_at_from_event = True
+            continue
         if column == spec.pk:
             if value is None:
                 continue
@@ -331,6 +348,8 @@ def _insert_row(conn: Connection, spec: TableSpec, row: Any) -> tuple[bool, int]
         )
         params["lon"] = lon
         params["lat"] = lat
+    if measured_at_from_event and "event_id" not in params:
+        params["event_id"] = _python("event_id", _cell(row, "event_id"))
     elif mode == "wkt":
         columns.append(spec.geom or "geom")
         values_sql.append(

@@ -49,6 +49,8 @@ def _show_hint(spec: TableSpec) -> None:
         "кодировка UTF-8 или CP1251, десятичная запятая допустима. "
         "Если столбца id нет, его задаёт база. Для справочников повтор имени не создаёт дубликат."
     )
+    if spec.name == "measurements":
+        st.caption("Для measurements столбец measured_at можно не включать: база заполнит его датой события из event_id.")
     example = (
         ",".join(spec.columns)
         + "\n"

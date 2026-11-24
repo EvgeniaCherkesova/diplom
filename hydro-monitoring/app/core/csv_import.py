@@ -63,6 +63,11 @@ def validate(spec: TableSpec, df: pd.DataFrame) -> list[str]:
             "Отсутствуют обязательные столбцы: " + ", ".join(missing) + "."
         )
 
+    # measured_at определяется событием и может быть пропущен в CSV.
+    # Если столбец присутствует, пустые значения также оставляем на автозаполнение БД.
+    if spec.name == "measurements" and "measured_at" not in df.columns:
+        df["measured_at"] = None
+
     present = [column for column in spec.columns if column in df.columns]
     seen_ids: dict[int, int] = {}
     for position, (_, row) in enumerate(df.iterrows()):

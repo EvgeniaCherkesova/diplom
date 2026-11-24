@@ -11,6 +11,7 @@ import streamlit as st
 from core.crud import apply_changes, count_rows, fetch_fk_options, fetch_table
 from core.db import public_db_error
 from core.registry import FOREIGN_KEYS, QA_FLAGS, TABLE_LIST, TableSpec, column_type
+from core.joined_views import VIEWS, fetch_joined_view
 
 st.set_page_config(page_title="Просмотр и редактирование", layout="wide")
 
@@ -52,7 +53,11 @@ def _to_editor(
         if column in foreign:
             target = foreign[column]
             labels = fk_maps.get(column, {})
-            view[column] = [_fk_label(value, labels, target) for value in view[column]]
+            view[column] = pd.Series(
+                [_fk_label(value, labels, target) for value in view[column]],
+                index=view.index,
+                dtype="object",
+            )
         elif column_type(column) == "int":
             view[column] = [None if _is_empty(value) else int(value) for value in view[column]]
         elif column_type(column) == "float":
@@ -62,7 +67,11 @@ def _to_editor(
                 "" if _is_empty(value) else value.isoformat() for value in view[column]
             ]
         elif column_type(column) == "text":
-            view[column] = ["" if _is_empty(value) else str(value) for value in view[column]]
+            view[column] = pd.Series(
+                ["" if _is_empty(value) else str(value) for value in view[column]],
+                index=view.index,
+                dtype="object",
+            )
     return view
 
 
@@ -105,6 +114,56 @@ if "rev" not in st.session_state:
 flash = st.session_state.pop("flash", None)
 if flash:
     st.success(flash)
+
+display_choices = ["Физические таблицы", *VIEWS.keys()]
+display_mode = st.selectbox("Представление", display_choices)
+if display_mode != "Физические таблицы":
+    st.subheader(display_mode)
+    source_table, _ = VIEWS[display_mode]
+    try:
+        joined = fetch_joined_view(display_mode)
+    except Exception as exc:
+        st.error(public_db_error(exc))
+        st.stop()
+    st.caption(f"Сводное представление по таблице {source_table}; значения связей показаны текстом.")
+    filter_columns = [
+        column for column in (
+            "river", "station", "parameter", "taxon", "fraction", "method",
+            "unit", "data_source", "responsible_person", "qa_flag",
+        ) if column in joined.columns and joined[column].notna().any()
+    ]
+    filters = st.columns(min(3, max(1, len(filter_columns) + 1)))
+    selected_values: dict[str, list[Any]] = {}
+    for index, column in enumerate(filter_columns):
+        options = sorted(joined[column].dropna().astype(str).unique().tolist())
+        selected_values[column] = filters[index % len(filters)].multiselect(
+            column.replace("_", " ").capitalize(), options, key=f"joined-{source_table}-{column}"
+        )
+    if "event_date" in joined.columns and not joined.empty:
+        dates = pd.to_datetime(joined["event_date"], errors="coerce").dropna()
+        if not dates.empty:
+            date_col = filters[len(filter_columns) % len(filters)]
+            date_range = date_col.date_input(
+                "Дата события",
+                value=(dates.min().date(), dates.max().date()),
+                key=f"joined-{source_table}-date",
+            )
+            if isinstance(date_range, tuple) and len(date_range) == 2:
+                joined = joined[
+                    pd.to_datetime(joined["event_date"]).dt.date.between(date_range[0], date_range[1])
+                ]
+    for column, values in selected_values.items():
+        if values:
+            joined = joined[joined[column].astype(str).isin(values)]
+    st.caption(f"Строк после фильтрации: {len(joined)}")
+    st.dataframe(joined, hide_index=True, use_container_width=True)
+    st.download_button(
+        "Скачать сводную таблицу CSV",
+        data=joined.to_csv(index=False, na_rep="").encode("utf-8-sig"),
+        file_name=f"{source_table}_joined.csv",
+        mime="text/csv",
+    )
+    st.stop()
 
 spec = TABLE_LIST[
     st.selectbox(
