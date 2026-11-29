@@ -1,0 +1,370 @@
+"""Графики по значениям таблицы measurements."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+from core.charts import (
+    AGGREGATIONS,
+    MAX_ROWS,
+    PERIODS,
+    aggregate_measurements,
+    load_date_bounds,
+    load_measurements,
+    load_parameter_options,
+    load_river_options,
+    load_station_options,
+    pdk_limits,
+    prepare_measurements,
+    station_summary,
+)
+from core.db import public_db_error
+from core.registry import QA_FLAGS
+
+st.set_page_config(page_title="Графики измерений", layout="wide")
+
+DISPLAY_COLUMNS = {
+    "measured_at": "Дата и время",
+    "parameter": "Параметр",
+    "station": "Станция",
+    "river": "Река",
+    "value": "Значение",
+    "unit": "Единица",
+    "qa_flag": "Статус",
+}
+
+PDK_COLOR = "#d62728"
+
+
+def _value_title(unit: str) -> str:
+    return f"Значение, {unit}" if unit else "Значение"
+
+
+def _first_unit(frame: pd.DataFrame) -> str:
+    """Единица измерения, если у параметра она одна; иначе подпись без единицы."""
+    values = frame["unit"].dropna().astype(str)
+    values = values[values.str.strip() != ""].unique()
+    return str(values[0]) if len(values) == 1 else ""
+
+
+def _pdk_value(frame: pd.DataFrame) -> float | None:
+    """ПДК рисуем, только если у параметра одно и то же значение во всех строках."""
+    values = frame["pdk_limit"].dropna().unique()
+    return float(values[0]) if len(values) == 1 else None
+
+
+def _pdk_rule(pdk: float, *, vertical: bool) -> alt.Chart:
+    rule = (
+        alt.Chart(pd.DataFrame({"pdk_limit": [pdk]}))
+        .mark_rule(color=PDK_COLOR, strokeDash=[6, 4], size=1.5)
+    )
+    if vertical:
+        return rule.encode(x=alt.X("pdk_limit:Q"))
+    return rule.encode(y=alt.Y("pdk_limit:Q"))
+
+
+def _time_chart(
+    data: pd.DataFrame, *, aggregated: bool, pdk: float | None
+) -> Any:
+    unit = _first_unit(data)
+    tooltips: list[Any] = [
+        alt.Tooltip("period:T", title="Дата", format="%d.%m.%Y %H:%M"),
+        alt.Tooltip("value:Q", title="Значение", format=".3f"),
+        alt.Tooltip("station:N", title="Станция"),
+        alt.Tooltip("river:N", title="Река"),
+    ]
+    if aggregated:
+        tooltips.append(alt.Tooltip("n:Q", title="Измерений"))
+    else:
+        tooltips.append(alt.Tooltip("qa_flag:N", title="Статус"))
+
+    line = (
+        alt.Chart(data)
+        .mark_line(point=len(data) <= 150)
+        .encode(
+            x=alt.X("period:T", title="Дата", axis=alt.Axis(format="%d.%m.%Y")),
+            y=alt.Y(
+                "value:Q", title=_value_title(unit), scale=alt.Scale(zero=False)
+            ),
+            color=alt.Color("station:N", title="Станция"),
+            tooltip=tooltips,
+        )
+    )
+    layers: list[Any] = [line]
+    if pdk is not None:
+        layers.append(_pdk_rule(pdk, vertical=False))
+    return alt.layer(*layers).properties(height=380).interactive()
+
+
+def _station_chart(summary: pd.DataFrame, *, pdk: float | None) -> Any:
+    unit = _first_unit(summary)
+    bars = (
+        alt.Chart(summary)
+        .mark_bar()
+        .encode(
+            x=alt.X("value:Q", title=_value_title(unit)),
+            y=alt.Y("station:N", title=None, sort="-x"),
+            color=alt.Color("station:N", legend=None),
+            tooltip=[
+                alt.Tooltip("station:N", title="Станция"),
+                alt.Tooltip("river:N", title="Река"),
+                alt.Tooltip("value:Q", title="Значение", format=".3f"),
+                alt.Tooltip("n:Q", title="Измерений"),
+                alt.Tooltip("last:T", title="Последнее", format="%d.%m.%Y"),
+            ],
+        )
+    )
+    layers: list[Any] = [bars]
+    if pdk is not None:
+        layers.append(_pdk_rule(pdk, vertical=True))
+    return (
+        alt.layer(*layers)
+        .properties(height=max(220, 38 * len(summary)))
+        .interactive()
+    )
+
+
+def _parameter_heading(parameter: str, unit: str) -> str:
+    return f"{parameter} ({unit})" if unit else parameter
+
+
+def _parameter_options(parameters: pd.DataFrame) -> tuple[dict[int, str], list[int]]:
+    labels: dict[int, str] = {}
+    with_data: list[int] = []
+    for row in parameters.itertuples(index=False):
+        unit = row.unit if isinstance(row.unit, str) and row.unit else ""
+        suffix = "" if row.has_data else " — нет данных"
+        labels[int(row.id)] = f"{row.name}{f' ({unit})' if unit else ''}{suffix}"
+        if row.has_data:
+            with_data.append(int(row.id))
+    return labels, with_data[:1]
+
+
+st.title("Графики измерений")
+st.caption(
+    "Значения из measurements по времени и по станциям. "
+    "Каждый график показывает один параметр, чтобы не смешивать разные единицы измерения."
+)
+
+try:
+    parameters = load_parameter_options()
+    rivers = load_river_options()
+    stations = load_station_options()
+    bounds = load_date_bounds()
+except Exception as exc:
+    st.error(public_db_error(exc))
+    st.stop()
+
+if parameters.empty:
+    st.info("Справочник parameters пуст: сначала заполните его и загрузите измерения.")
+    st.stop()
+if bounds is None:
+    st.info("В таблице measurements пока нет строк: загрузите измерения на странице «Загрузка CSV».")
+    st.stop()
+
+parameter_labels, default_parameters = _parameter_options(parameters)
+if not default_parameters:
+    default_parameters = [next(iter(parameter_labels))]
+
+with st.container(border=True):
+    first, second = st.columns(2)
+    with first:
+        selected_parameters = st.multiselect(
+            "Параметры",
+            options=list(parameter_labels),
+            format_func=parameter_labels.get,
+            default=default_parameters,
+            help="Можно выбрать несколько: для каждого параметра будет отдельный график.",
+        )
+    with second:
+        river_labels = {
+            int(row.id): str(row.name) for row in rivers.itertuples(index=False)
+        }
+        selected_rivers = st.multiselect(
+            "Реки",
+            options=list(river_labels),
+            format_func=river_labels.get,
+            help="Пусто — все реки.",
+        )
+
+    if selected_rivers:
+        stations = stations[stations["river_id"].isin(selected_rivers)]
+    station_labels = {
+        int(row.id): f"{row.name} ({row.river})" if row.river else str(row.name)
+        for row in stations.itertuples(index=False)
+    }
+    third, fourth = st.columns(2)
+    with third:
+        selected_stations = st.multiselect(
+            "Станции",
+            options=list(station_labels),
+            format_func=station_labels.get,
+            key="chart-stations-" + "-".join(str(value) for value in selected_rivers),
+            help="Пусто — все станции выбранных рек.",
+        )
+    with fourth:
+        selected_flags = st.multiselect(
+            "Статус проверки",
+            options=list(QA_FLAGS),
+            default=list(QA_FLAGS),
+        )
+
+    fifth, sixth, seventh = st.columns(3)
+    with fifth:
+        date_range = st.date_input(
+            "Период измерений",
+            value=bounds,
+            min_value=bounds[0],
+            max_value=bounds[1],
+        )
+    with sixth:
+        period_label = st.selectbox("Интервал усреднения", list(PERIODS))
+    with seventh:
+        agg_label = st.selectbox(
+            "Агрегация",
+            list(AGGREGATIONS),
+            help="Используется в сводке по станциям и при усреднении по интервалу.",
+        )
+
+if isinstance(date_range, (tuple, list)):
+    date_from: date = date_range[0]
+    date_to: date = date_range[1] if len(date_range) > 1 else bounds[1]
+else:
+    date_from = date_to = date_range
+if date_from > date_to:
+    date_from, date_to = date_to, date_from
+
+if not selected_parameters:
+    st.warning("Выберите хотя бы один параметр.")
+    st.stop()
+if not selected_flags:
+    st.warning("Выберите хотя бы один статус проверки.")
+    st.stop()
+
+try:
+    with st.spinner("Читаю измерения…"):
+        raw = load_measurements(
+            selected_parameters,
+            river_ids=selected_rivers,
+            station_ids=selected_stations,
+            date_from=date_from,
+            date_to=date_to,
+            qa_flags=selected_flags,
+        )
+except Exception as exc:
+    st.error(public_db_error(exc))
+    st.stop()
+
+frame = prepare_measurements(raw)
+if frame.empty:
+    st.warning("По выбранным фильтрам измерений нет.")
+    st.stop()
+if len(raw) >= MAX_ROWS:
+    st.warning(
+        f"Показаны первые {MAX_ROWS} строк. Сузьте период или фильтры, "
+        "чтобы увидеть остальные измерения."
+    )
+
+period_text = (
+    f"{frame['measured_at'].min():%d.%m.%Y} — {frame['measured_at'].max():%d.%m.%Y}"
+)
+metric_row = st.columns(4)
+metric_row[0].metric("Измерений", f"{len(frame):,}".replace(",", " "))
+metric_row[1].metric("Параметров", frame["parameter"].nunique())
+metric_row[2].metric("Станций", frame["station"].nunique())
+metric_row[3].metric("Период", period_text)
+
+tab_time, tab_station, tab_data = st.tabs(["Динамика", "По станциям", "Данные"])
+
+aggfunc = AGGREGATIONS[agg_label]
+period = PERIODS[period_label]
+
+with tab_time:
+    if period is None:
+        st.caption(
+            "Точки — отдельные измерения. Выберите интервал усреднения, "
+            "чтобы сгладить ряд по дням, неделям или месяцам."
+        )
+    else:
+        st.caption(
+            f"Значения объединены по интервалу «{period_label}», "
+            f"агрегация — {agg_label.lower()}."
+        )
+    for parameter, sub in frame.groupby("parameter", sort=True):
+        unit = _first_unit(sub)
+        st.subheader(_parameter_heading(parameter, unit))
+        if sub["station"].nunique() > 12:
+            st.caption(
+                f"На графике {sub['station'].nunique()} станций. "
+                "Выберите реку или конкретные станции, чтобы разобрать линии."
+            )
+        pdk = _pdk_value(sub)
+        if period is None:
+            plot = sub.assign(period=sub["measured_at"])
+            chart = _time_chart(plot, aggregated=False, pdk=pdk)
+        else:
+            plot = aggregate_measurements(sub, period, aggfunc)
+            chart = _time_chart(plot, aggregated=True, pdk=pdk)
+        st.altair_chart(chart, use_container_width=True)
+        if pdk is not None:
+            st.caption(f"Пунктир — ПДК {pdk:g} {unit}".rstrip() + ".")
+
+with tab_station:
+    st.caption(
+        f"{agg_label} по каждой станции за выбранный период; "
+        "n в подсказке — число измерений."
+    )
+    station_limit = st.selectbox(
+        "Станций на графике",
+        [10, 20, 30, 50, 100, 0],
+        index=1,
+        format_func=lambda value: "Все" if value == 0 else str(value),
+        help="Станции сортируются по значению агрегации по убыванию.",
+    )
+    for parameter, sub in frame.groupby("parameter", sort=True):
+        unit = _first_unit(sub)
+        st.subheader(_parameter_heading(parameter, unit))
+        summary = station_summary(sub, aggfunc)
+        if summary.empty:
+            st.caption("Нет данных для сводки.")
+            continue
+        total_stations = len(summary)
+        if station_limit:
+            summary = summary.head(station_limit)
+        pdk = _pdk_value(sub)
+        st.altair_chart(_station_chart(summary, pdk=pdk), use_container_width=True)
+        if total_stations > len(summary):
+            st.caption(f"Показаны {len(summary)} из {total_stations} станций.")
+        if pdk is not None:
+            st.caption(f"Пунктир — ПДК {pdk:g} {unit}".rstrip() + ".")
+
+with tab_data:
+    display = frame[list(DISPLAY_COLUMNS)].rename(columns=DISPLAY_COLUMNS)
+    st.caption(f"Строк: {len(display)}. Скачивается та же выборка, что и на графиках.")
+    st.dataframe(display, hide_index=True, use_container_width=True)
+    st.download_button(
+        "Скачать данные CSV",
+        data=display.to_csv(index=False, na_rep="").encode("utf-8-sig"),
+        file_name="measurements_chart.csv",
+        mime="text/csv",
+    )
+    limits = pdk_limits(frame)
+    if not limits.empty:
+        st.markdown("**ПДК по выбранным параметрам**")
+        st.dataframe(
+            limits.rename(
+                columns={
+                    "parameter": "Параметр",
+                    "unit": "Единица",
+                    "pdk_limit": "ПДК",
+                }
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+        st.caption("На графиках ПДК показана красным пунктиром.")

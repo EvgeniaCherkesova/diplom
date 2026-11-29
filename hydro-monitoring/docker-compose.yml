@@ -34,6 +34,13 @@ services:
       STREAMLIT_SERVER_HEADLESS: "true"
       STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
       STREAMLIT_SERVER_MAXUPLOADSIZE: "10"
+      # poll надёжнее inotify для bind-mount на Windows/macOS.
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE: poll
+      STREAMLIT_SERVER_RUN_ON_SAVE: "true"
+    volumes:
+      # Исходники поверх образа: правки кода подхватываются без пересборки.
+      # Пересборка нужна только при изменении requirements.txt или Dockerfile.
+      - ./app:/app:ro
     ports:
       - "8501:8501"
     command: streamlit run main.py --server.address=0.0.0.0
