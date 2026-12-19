@@ -69,7 +69,7 @@ def _pdk_rule(pdk: float, *, vertical: bool) -> alt.Chart:
 
 
 def _time_chart(
-    data: pd.DataFrame, *, aggregated: bool, pdk: float | None
+    data: pd.DataFrame, *, aggregated: bool, pdk: float | None, compact: bool = False
 ) -> Any:
     unit = _first_unit(data)
     tooltips: list[Any] = [
@@ -98,7 +98,7 @@ def _time_chart(
     layers: list[Any] = [line]
     if pdk is not None:
         layers.append(_pdk_rule(pdk, vertical=False))
-    return alt.layer(*layers).properties(height=380).interactive()
+    return alt.layer(*layers).properties(height=200 if compact else 380).interactive()
 
 
 def _station_chart(summary: pd.DataFrame, *, pdk: float | None) -> Any:
@@ -174,12 +174,11 @@ if not default_parameters:
 with st.container(border=True):
     first, second = st.columns(2)
     with first:
-        selected_parameters = st.multiselect(
+        selected_parameter = st.selectbox(
             "Параметры",
-            options=list(parameter_labels),
-            format_func=parameter_labels.get,
-            default=default_parameters,
-            help="Можно выбрать несколько: для каждого параметра будет отдельный график.",
+            options=[0, *parameter_labels],
+            format_func=lambda value: "Все" if value == 0 else parameter_labels[value],
+            help="Выберите один показатель или покажите все показатели.",
         )
     with second:
         river_labels = {
@@ -200,12 +199,13 @@ with st.container(border=True):
     }
     third, fourth = st.columns(2)
     with third:
-        selected_stations = st.multiselect(
+        station_choice = st.multiselect(
             "Станции",
-            options=list(station_labels),
-            format_func=station_labels.get,
+            options=[0, *station_labels],
+            format_func=lambda value: "Все" if value == 0 else station_labels[value],
             key="chart-stations-" + "-".join(str(value) for value in selected_rivers),
-            help="Пусто — все станции выбранных рек.",
+            placeholder="Все",
+            help="Пусто или «Все» — все станции выбранных рек.",
         )
     with fourth:
         selected_flags = st.multiselect(
@@ -239,9 +239,8 @@ else:
 if date_from > date_to:
     date_from, date_to = date_to, date_from
 
-if not selected_parameters:
-    st.warning("Выберите хотя бы один параметр.")
-    st.stop()
+selected_parameters = list(parameter_labels) if selected_parameter == 0 else [selected_parameter]
+selected_stations = [] if 0 in station_choice else station_choice
 if not selected_flags:
     st.warning("Выберите хотя бы один статус проверки.")
     st.stop()
@@ -313,6 +312,48 @@ with tab_time:
         st.altair_chart(chart, use_container_width=True)
         if pdk is not None:
             st.caption(f"Пунктир — ПДК {pdk:g} {unit}".rstrip() + ".")
+
+    if selected_parameter != 0:
+        heading, sorting = st.columns([3, 1])
+        heading.subheader("Другие показатели")
+        order = sorting.selectbox(
+            "Сортировка других показателей",
+            ["По названию", "По минимуму", "По максимуму"],
+        )
+        st.caption("У каждого графика своя шкала. Фильтры станций и периода сохраняются.")
+        other_ids = [key for key in parameter_labels if key != selected_parameter]
+        try:
+            other_raw = load_measurements(
+                other_ids, river_ids=selected_rivers, station_ids=selected_stations,
+                date_from=date_from, date_to=date_to, qa_flags=selected_flags,
+            ) if other_ids else pd.DataFrame()
+            others = prepare_measurements(other_raw)
+        except Exception as exc:
+            st.error(public_db_error(exc))
+            others = pd.DataFrame()
+        if len(other_raw) >= MAX_ROWS:
+            st.warning(f"Для других показателей показаны первые {MAX_ROWS} измерений. Сузьте период или выберите станции.")
+        if others.empty:
+            st.info("Других показателей по выбранным фильтрам нет.")
+        else:
+            groups = list(others.groupby("parameter", sort=True))
+            if order != "По названию":
+                stat = "min" if order == "По минимуму" else "max"
+                groups.sort(key=lambda item: getattr(item[1]["value"], stat)())
+            cards = st.columns(3)
+            for index, (parameter, sub) in enumerate(groups):
+                with cards[index % 3].container(border=True):
+                    unit = _first_unit(sub)
+                    st.markdown(f"**{_parameter_heading(parameter, unit)}**")
+                    st.caption(f"Мин. {sub['value'].min():g} · Макс. {sub['value'].max():g}")
+                    if period is None:
+                        plot = sub.assign(period=sub["measured_at"])
+                    else:
+                        plot = aggregate_measurements(sub, period, aggfunc)
+                    st.altair_chart(
+                        _time_chart(plot, aggregated=period is not None, pdk=None, compact=True),
+                        use_container_width=True,
+                    )
 
 with tab_station:
     st.caption(
