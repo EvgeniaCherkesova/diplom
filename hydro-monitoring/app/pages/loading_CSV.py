@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
+from core import page_state as ps
 
 from core.csv_import import load, read_csv, validate
 from core.registry import TABLE_LIST, TableSpec, column_type
 
 st.set_page_config(page_title="Загрузка CSV", layout="wide")
+ps.init("loading_csv")
 
 
 def _example_cell(column: str) -> str:
@@ -62,7 +64,7 @@ def _show_hint(spec: TableSpec) -> None:
 st.title("Загрузка CSV")
 
 spec = TABLE_LIST[
-    st.selectbox(
+    ps.selectbox(
         "Таблица",
         range(len(TABLE_LIST)),
         format_func=lambda index: TABLE_LIST[index].title_ru,
@@ -77,7 +79,7 @@ st.download_button(
     mime="text/csv",
 )
 
-uploaded = st.file_uploader("CSV-файл", type=["csv"], key=f"up-{spec.name}")
+uploaded = ps.file_uploader("CSV-файл", type=["csv"], key=f"up-{spec.name}")
 if uploaded is None:
     st.stop()
 

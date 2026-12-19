@@ -61,15 +61,15 @@ def transform_physchem(frame: pd.DataFrame, mapping: MappingTemplate,
         if not event["station"] or not event["event_date"]:
             result.issues.append(Issue("error", "Не указаны станция или дата.", source_row))
             continue
-        # Код пробы позволяет различать события одной станции в один день.
-        key = (event["river"], event["station"], event["event_date"], event["source"], event["event_key"])
+        # Без кода пробы каждая исходная строка образует отдельное событие.
+        # Дата и станция сами по себе не идентифицируют событие.
+        key = (("sample", event["river"], event["station"], event["event_date"], event["source"], event["event_key"])
+               if event["event_key"] else ("row", source_row))
         if key not in events:
             events[key] = {"event_ref": f"E{len(events) + 1}", **event, "source_row": source_row}
         elif any(events[key][field] != event[field] for field in EVENT_FIELDS):
             result.issues.append(Issue("error", "Противоречивые атрибуты одного события.", source_row))
             continue
-        elif mapping.layout == "wide" and not event["event_key"]:
-            result.issues.append(Issue("warning", "Повтор станции и даты объединён в событие. Для разных проб укажите код события.", source_row))
         event_ref = events[key]["event_ref"]
         if mapping.layout == "wide":
             cells = [(column, name, row[column]) for column, name in mapping.measures.items()]

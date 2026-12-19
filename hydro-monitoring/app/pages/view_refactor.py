@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
+from core import page_state as ps
 
 from core.crud import apply_changes, count_rows, fetch_fk_options, fetch_table
 from core.db import public_db_error
@@ -14,6 +15,7 @@ from core.registry import FOREIGN_KEYS, QA_FLAGS, TABLE_LIST, TableSpec, column_
 from core.joined_views import VIEWS, fetch_joined_view
 
 st.set_page_config(page_title="Просмотр и редактирование", layout="wide")
+ps.init("view")
 
 
 def _is_empty(value: Any) -> bool:
@@ -116,7 +118,7 @@ if flash:
     st.success(flash)
 
 display_choices = ["Физические таблицы", *VIEWS.keys()]
-display_mode = st.selectbox("Представление", display_choices)
+display_mode = ps.selectbox("Представление", display_choices)
 if display_mode != "Физические таблицы":
     st.subheader(display_mode)
     source_table, _ = VIEWS[display_mode]
@@ -136,15 +138,16 @@ if display_mode != "Физические таблицы":
     selected_values: dict[str, list[Any]] = {}
     for index, column in enumerate(filter_columns):
         options = sorted(joined[column].dropna().astype(str).unique().tolist())
-        selected_values[column] = filters[index % len(filters)].multiselect(
-            column.replace("_", " ").capitalize(), options, key=f"joined-{source_table}-{column}"
+        selected_values[column] = ps.multiselect(
+            column.replace("_", " ").capitalize(), options, container=filters[index % len(filters)], key=f"joined-{source_table}-{column}"
         )
     if "event_date" in joined.columns and not joined.empty:
         dates = pd.to_datetime(joined["event_date"], errors="coerce").dropna()
         if not dates.empty:
             date_col = filters[len(filter_columns) % len(filters)]
-            date_range = date_col.date_input(
+            date_range = ps.date_input(
                 "Дата события",
+                container=date_col,
                 value=(dates.min().date(), dates.max().date()),
                 key=f"joined-{source_table}-date",
             )
@@ -166,20 +169,20 @@ if display_mode != "Физические таблицы":
     st.stop()
 
 spec = TABLE_LIST[
-    st.selectbox(
+    ps.selectbox(
         "Таблица",
         range(len(TABLE_LIST)),
         format_func=lambda index: TABLE_LIST[index].title_ru,
     )
 ]
 
-search = st.text_input(
+search = ps.text_input(
     "Поиск по текстовым столбцам",
     key=f"q-{spec.name}",
     help="Без учёта регистра. Знаки % и _ ищутся как обычные символы.",
 )
 page_size = int(
-    st.selectbox(
+    ps.selectbox(
         "Строк на странице",
         [50, 100, 500, 1000],
         index=2,
@@ -204,7 +207,7 @@ if page_key not in st.session_state or int(st.session_state[page_key]) > max_pag
     if int(st.session_state[page_key]) < 1:
         st.session_state[page_key] = 1
 page = int(
-    st.number_input("Страница", min_value=1, max_value=max_page, step=1, key=page_key)
+    ps.number_input("Страница", min_value=1, max_value=max_page, step=1, key=page_key)
 )
 offset = (page - 1) * page_size
 
@@ -235,14 +238,15 @@ if spec.name == "measurements":
     )
 
 view = _to_editor(spec, raw, fk_maps)
-edited = st.data_editor(
+editor_key = f"ed-{spec.name}-{page}-{page_size}-{search}-{st.session_state['rev']}"
+edited = ps.data_editor(
     view,
     num_rows="dynamic",
     disabled=spec.readonly,
     column_config=_column_config(spec, fk_maps, view),
     use_container_width=True,
     hide_index=True,
-    key=f"ed-{spec.name}-{page}-{page_size}-{search}-{st.session_state['rev']}",
+    key=editor_key,
 )
 st.warning("Удаление строки необратимо; связанные записи могут блокировать удаление.")
 
@@ -263,6 +267,7 @@ if save:
     if result.error:
         st.error(result.error)
     else:
+        ps.discard_editor(editor_key)
         st.session_state["flash"] = (
             f"Изменено: {result.updated}, добавлено: {result.inserted}, "
             f"удалено: {result.deleted}."

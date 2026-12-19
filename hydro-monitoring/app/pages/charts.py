@@ -8,6 +8,7 @@ from typing import Any
 import altair as alt
 import pandas as pd
 import streamlit as st
+from core import page_state as ps
 
 from core.charts import (
     AGGREGATIONS,
@@ -27,6 +28,7 @@ from core.db import public_db_error
 from core.registry import QA_FLAGS
 
 st.set_page_config(page_title="Графики измерений", layout="wide")
+ps.init("charts")
 
 DISPLAY_COLUMNS = {
     "measured_at": "Дата и время",
@@ -174,8 +176,9 @@ if not default_parameters:
 with st.container(border=True):
     first, second = st.columns(2)
     with first:
-        selected_parameter = st.selectbox(
+        selected_parameter = ps.selectbox(
             "Параметры",
+            container=first,
             options=[0, *parameter_labels],
             format_func=lambda value: "Все" if value == 0 else parameter_labels[value],
             help="Выберите один показатель или покажите все показатели.",
@@ -184,8 +187,9 @@ with st.container(border=True):
         river_labels = {
             int(row.id): str(row.name) for row in rivers.itertuples(index=False)
         }
-        selected_rivers = st.multiselect(
+        selected_rivers = ps.multiselect(
             "Реки",
+            container=second,
             options=list(river_labels),
             format_func=river_labels.get,
             help="Пусто — все реки.",
@@ -199,8 +203,9 @@ with st.container(border=True):
     }
     third, fourth = st.columns(2)
     with third:
-        station_choice = st.multiselect(
+        station_choice = ps.multiselect(
             "Станции",
+            container=third,
             options=[0, *station_labels],
             format_func=lambda value: "Все" if value == 0 else station_labels[value],
             key="chart-stations-" + "-".join(str(value) for value in selected_rivers),
@@ -208,26 +213,29 @@ with st.container(border=True):
             help="Пусто или «Все» — все станции выбранных рек.",
         )
     with fourth:
-        selected_flags = st.multiselect(
+        selected_flags = ps.multiselect(
             "Статус проверки",
+            container=fourth,
             options=list(QA_FLAGS),
             default=list(QA_FLAGS),
         )
 
     fifth, sixth, seventh = st.columns(3)
     with fifth:
-        date_range = st.date_input(
+        date_range = ps.date_input(
             "Период измерений",
+            container=fifth,
             value=bounds,
             min_value=bounds[0],
             max_value=bounds[1],
         )
     with sixth:
-        period_label = st.selectbox("Интервал усреднения", list(PERIODS))
+        period_label = ps.selectbox("Интервал усреднения", list(PERIODS), container=sixth)
     with seventh:
-        agg_label = st.selectbox(
+        agg_label = ps.selectbox(
             "Агрегация",
             list(AGGREGATIONS),
+            container=seventh,
             help="Используется в сводке по станциям и при усреднении по интервалу.",
         )
 
@@ -278,12 +286,13 @@ metric_row[1].metric("Параметров", frame["parameter"].nunique())
 metric_row[2].metric("Станций", frame["station"].nunique())
 metric_row[3].metric("Период", period_text)
 
-tab_time, tab_station, tab_data = st.tabs(["Динамика", "По станциям", "Данные"])
+active_tab = ps.radio("Раздел графиков", ["Динамика", "По станциям", "Данные"], horizontal=True,
+                      label_visibility="collapsed")
 
 aggfunc = AGGREGATIONS[agg_label]
 period = PERIODS[period_label]
 
-with tab_time:
+if active_tab == "Динамика":
     if period is None:
         st.caption(
             "Точки — отдельные измерения. Выберите интервал усреднения, "
@@ -316,9 +325,10 @@ with tab_time:
     if selected_parameter != 0:
         heading, sorting = st.columns([3, 1])
         heading.subheader("Другие показатели")
-        order = sorting.selectbox(
+        order = ps.selectbox(
             "Сортировка других показателей",
             ["По названию", "По минимуму", "По максимуму"],
+            container=sorting,
         )
         st.caption("У каждого графика своя шкала. Фильтры станций и периода сохраняются.")
         other_ids = [key for key in parameter_labels if key != selected_parameter]
@@ -355,12 +365,12 @@ with tab_time:
                         use_container_width=True,
                     )
 
-with tab_station:
+if active_tab == "По станциям":
     st.caption(
         f"{agg_label} по каждой станции за выбранный период; "
         "n в подсказке — число измерений."
     )
-    station_limit = st.selectbox(
+    station_limit = ps.selectbox(
         "Станций на графике",
         [10, 20, 30, 50, 100, 0],
         index=1,
@@ -384,7 +394,7 @@ with tab_station:
         if pdk is not None:
             st.caption(f"Пунктир — ПДК {pdk:g} {unit}".rstrip() + ".")
 
-with tab_data:
+if active_tab == "Данные":
     display = frame[list(DISPLAY_COLUMNS)].rename(columns=DISPLAY_COLUMNS)
     st.caption(f"Строк: {len(display)}. Скачивается та же выборка, что и на графиках.")
     st.dataframe(display, hide_index=True, use_container_width=True)

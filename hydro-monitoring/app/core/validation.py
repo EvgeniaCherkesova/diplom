@@ -139,6 +139,7 @@ def validate_physchem(data: TransformResult, *, references: ReferenceSnapshot | 
             bad_events.add(event.event_ref)
 
     seen: set[tuple[Any, ...]] = set()
+    possible_duplicates: set[tuple[Any, ...]] = set()
     units_by_parameter: dict[str, set[str]] = {}
     valid = 0
     for measurement in data.measurements.itertuples(index=False):
@@ -164,6 +165,13 @@ def validate_physchem(data: TransformResult, *, references: ReferenceSnapshot | 
         key = (measurement.event_ref, measurement.parameter, measurement.unit, measurement.method, measurement.value)
         if key in seen:
             add("WARNING", "DUPLICATE_FILE", row, col, measurement.value, "Повтор измерения в файле.", "Проверьте, является ли это повторной пробой.")
+        if event:
+            candidate = (event.event_date, event.station, event.river, event.source,
+                         measurement.parameter, measurement.unit, measurement.method, measurement.value)
+            if candidate in possible_duplicates and key not in seen:
+                add("WARNING", "POSSIBLE_DUPLICATE", row, col, measurement.value,
+                    "Похожие измерения в разных событиях.", "Проверьте коды проб.")
+            possible_duplicates.add(candidate)
         seen.add(key)
         if references and event:
             db_key = (event.event_date, event.station, event.river, event.source, measurement.parameter, measurement.value)

@@ -37,13 +37,16 @@ services:
       # poll надёжнее inotify для bind-mount на Windows/macOS.
       STREAMLIT_SERVER_FILE_WATCHER_TYPE: poll
       STREAMLIT_SERVER_RUN_ON_SAVE: "true"
+      HYDRO_STATE_DIR: /state
     volumes:
       # Исходники поверх образа: правки кода подхватываются без пересборки.
       # Пересборка нужна только при изменении requirements.txt или Dockerfile.
       - ./app:/app:ro
+      - page_state:/state
     ports:
       - "8501:8501"
     command: streamlit run main.py --server.address=0.0.0.0
 
 volumes:
   pgdata:
+  page_state:

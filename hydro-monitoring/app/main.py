@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
+from core import page_state as ps
 from sqlalchemy import text
 
 from core.crud import count_rows
@@ -11,6 +12,7 @@ from core.db import get_engine, public_db_error
 from core.registry import TABLE_LIST
 
 st.set_page_config(page_title="Гидромониторинг", layout="wide")
+ps.init("home")
 st.title("Система данных гидроэкологического мониторинга рек")
 st.write(
     "Минимальный каркас: загрузка CSV в таблицы PostgreSQL/PostGIS/TimescaleDB, "
